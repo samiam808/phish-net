@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from email_checker import analyze_email
-from send_demo_email import DEMO_RECIPIENT, message as demo_message
+from demo.send_demo_email import DEMO_RECIPIENT, message as demo_message
 
 
 MAILPIT_URL = os.environ.get("MAILPIT_URL", "http://localhost:8025").rstrip("/")

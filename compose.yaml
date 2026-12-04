@@ -1,8 +1,10 @@
+name: phish-net
+
 services:
   analyzer:
     build:
-      context: ..
-      dockerfile: mailpit-jev-demo/Dockerfile.analyzer
+      context: .
+      dockerfile: docker/Dockerfile.analyzer
     environment:
       MAILPIT_URL: http://mailpit:8025
       MAILPIT_PUBLIC_URL: http://localhost:8026
@@ -21,7 +23,7 @@ services:
 
   mailpit:
     build:
-      context: .
+      context: ./docker
       dockerfile: Dockerfile.mailpit
     depends_on:
       - analyzer
