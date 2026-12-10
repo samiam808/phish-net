@@ -14,7 +14,7 @@ def main():
             "Usage: gateway_scanner.py SENDER RECIPIENT",
             file=sys.stderr,
         )
-        return 1
+        return 75
 
     sender = sys.argv[1]
     recipient = sys.argv[2]
@@ -25,14 +25,14 @@ def main():
             "Recipient must use the mailpit.test domain.",
             file=sys.stderr,
         )
-        return 1
+        return 75
 
     # Read the email supplied to the script.
     raw_email = sys.stdin.buffer.read()
 
     if not raw_email:
         print("No email was provided.", file=sys.stderr)
-        return 1
+        return 75
 
     try:
         # Run the existing local email checks.
@@ -60,7 +60,7 @@ def main():
 
         if refused:
             print("Mailpit did not accept the message.", file=sys.stderr)
-            return 1
+            return 75
 
         print(f"Local category: {category}")
         print(f"Local risk: {risk}")
@@ -69,7 +69,7 @@ def main():
 
     except Exception as error:
         print(f"Scanning or delivery failed: {error}", file=sys.stderr)
-        return 1
+        return 75
 
 
 if __name__ == "__main__":
