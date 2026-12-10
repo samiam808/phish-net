@@ -5,6 +5,7 @@ import re
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from email.utils import parseaddr
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlparse
@@ -65,32 +66,100 @@ def check_sender(message: EmailMessage) -> dict:
         raise ValueError("Expected exactly one From header")
 
     sender = _address(from_headers[0], "From")
-    reply_headers = message.get_all("Reply-To", [])
+
+    # save the sender info and any warnings we find
     result = {
         "sender": sender,
         "reply_to_domain": None,
+        "return_path_domain": None,
+        "authentication_results": [],
         "findings": [],
         "risk_points": 0,
     }
-    if not reply_headers:
-        return result
-    if len(reply_headers) != 1:
+
+    # check if the "reply-to" domain is different from "from"
+    reply_headers = message.get_all("Reply-To", [])
+    if len(reply_headers) > 1:
         raise ValueError("Expected at most one Reply-To header")
 
-    reply_to = _address(reply_headers[0], "Reply-To")
-    result["reply_to_domain"] = reply_to["domain"]
-    if reply_to["domain"] != sender["domain"]:
-        result["findings"].append(
-            {
-                "code": "reply_to_domain_mismatch",
-                "points": 10,
-                "reason": (
-                    f"From uses {sender['domain']}, but Reply-To uses "
-                    f"{reply_to['domain']}."
-                ),
-            }
-        )
-    result["risk_points"] = sum(item["points"] for item in result["findings"])
+    if reply_headers:
+        reply_to = _address(reply_headers[0], "Reply-To")
+        result["reply_to_domain"] = reply_to["domain"]
+
+        if reply_to["domain"] != sender["domain"]:
+            result["findings"].append(
+                {
+                    "code": "reply_to_domain_mismatch",
+                    "points": 10,
+                    "reason": (
+                        f"From uses {sender['domain']}, but Reply-To uses "
+                        f"{reply_to['domain']}."
+                    ),
+                }
+            )
+
+    # check if the "return-path" domain is different from "from"
+    return_path_headers = message.get_all("Return-Path", [])
+    if len(return_path_headers) > 1:
+        raise ValueError("Expected at most one Return-Path header")
+
+    if return_path_headers:
+        return_path_text = str(return_path_headers[0]).strip()
+
+        # empty return-path is allowed
+        if return_path_text != "<>":
+            _, return_path_address = parseaddr(return_path_text)
+
+            if "@" not in return_path_address:
+                raise ValueError("Invalid Return-Path address")
+
+            return_path_domain = return_path_address.split("@", 1)[1].lower()
+
+            if not return_path_domain:
+                raise ValueError("Return-Path must contain a domain")
+
+            result["return_path_domain"] = return_path_domain
+
+            if return_path_domain != sender["domain"]:
+                result["findings"].append(
+                    {
+                        "code": "return_path_domain_mismatch",
+                        "points": 5,
+                        "reason": (
+                            f"From uses {sender['domain']}, but Return-Path uses "
+                            f"{return_path_domain}. This can also happen "
+                            "with legitimate mailing services."
+                        ),
+                    }
+                )
+
+        # Read reported SPF, DKIM, and DMARC results.
+    auth_headers = message.get_all("Authentication-Results", [])
+
+    for header in auth_headers:
+        header_text = str(header)
+
+        auth_result = {
+            "header": header_text,
+            "spf": [],
+            "dkim": [],
+            "dmarc": [],
+        }
+
+        # Look for results such as "spf=pass" or "dmarc=fail".
+        for method, value in re.findall(
+            r"\b(spf|dkim|dmarc)\s*=\s*([a-zA-Z]+)",
+            header_text,
+            flags=re.IGNORECASE,
+        ):
+            auth_result[method.lower()].append(value.lower())
+
+        result["authentication_results"].append(auth_result)
+
+    result["risk_points"] = sum(
+        finding["points"] for finding in result["findings"]
+    )
+
     return result
 
 
@@ -133,6 +202,21 @@ def check_link(href: str, display_text: str = "") -> dict:
     displayed_host = _host(displayed_match.group(0)) if displayed_match else ""
     findings = []
 
+    # check for an @ in urls
+    parsed_url = urlparse(href)
+
+    if parsed_url.username is not None or parsed_url.password is not None:
+        findings.append(
+            {
+                "code": "url_userinfo",
+                "points": 40,
+                "reason": (
+                    "URL contains user information before an @ symbol. "
+                    "This may be disguising the actual destination."
+                ),
+            }
+        )
+
     if _is_ip(host):
         findings.append({"code": "ip_address", "points": 40, "reason": "IP address used"})
     if host in SHORTENER_DOMAINS or any(host.endswith(f".{domain}") for domain in SHORTENER_DOMAINS):
@@ -154,17 +238,85 @@ def check_link(href: str, display_text: str = "") -> dict:
         "findings": findings,
     }
 
+def classify_email(message: EmailMessage, sender: dict, links: list) -> dict:
+    # Collect the warning codes found by the existing checks.
+    finding_codes = {
+        finding["code"]
+        for finding in sender["findings"]
+    }
+
+    for link in links:
+        for finding in link["findings"]:
+            finding_codes.add(finding["code"])
+
+    # These link indicators can suggest an attempt to disguise a destination.
+    phishing_codes = {"url_userinfo", "display_mismatch"}
+
+    if finding_codes & phishing_codes:
+        return {
+            "category": "Phishing",
+            "reason": "A link contains a possible destination-disguising indicator.",
+        }
+
+    # Combine the subject and readable message text for simple phrase checks.
+    text_parts = [str(message.get("Subject", ""))]
+
+    for part in message.walk():
+        if part.get_content_disposition() == "attachment":
+            continue
+
+        if part.get_content_type() != "text/plain":
+            continue
+
+        try:
+            text_parts.append(part.get_content())
+        except (LookupError, UnicodeError):
+            text_parts.append(
+                (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+            )
+
+    message_text = " ".join(text_parts).lower()
+
+    # Look for a small set of common promotional phrases.
+    spam_phrases = [
+        "limited time offer",
+        "buy now",
+        "exclusive deal",
+        "act now and save",
+        "unsubscribe",
+    ]
+
+    matched_phrases = [
+        phrase for phrase in spam_phrases
+        if phrase in message_text
+    ]
+
+    if len(matched_phrases) >= 2:
+        return {
+            "category": "Spam",
+            "reason": (
+                "The message contains multiple promotional phrases: "
+                + ", ".join(matched_phrases)
+            ),
+        }
+
+    return {
+        "category": "Regular Mail",
+        "reason": "The current category rules found no phishing or spam indicators.",
+    }
 
 def analyze_email(raw_email: bytes) -> dict:
     message = BytesParser(policy=policy.default).parsebytes(raw_email)
     sender = check_sender(message)
     links = [check_link(href, text) for href, text in extract_links(message)]
+    classification = classify_email(message, sender, links)
     highest_link_score = max((link["risk_points"] for link in links), default=0)
     score = min(sender["risk_points"] + highest_link_score, 100)
     rating = "HIGH" if score >= 70 else "MEDIUM" if score >= 30 else "LOW"
     return {
         "risk": rating,
         "risk_points": score,
+        "classification": classification,
         "sender_check": sender,
         "link_checks": links,
     }

@@ -4,6 +4,7 @@ import os
 import smtplib
 import threading
 import time
+import urllib.parse
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -23,7 +24,11 @@ MAILPIT_SMTP_HOST = os.environ.get("MAILPIT_SMTP_HOST", "localhost")
 MAILPIT_SMTP_PORT = int(os.environ.get("MAILPIT_SMTP_PORT", "1026"))
 DEMO_HOSTS = {"localhost:8080", "127.0.0.1:8080"}
 DATA_DIR = Path(os.environ.get("ANALYSIS_DATA_DIR", "/data"))
-RESULT_TAGS = {"High risk", "Needs review", "Low risk", "View analysis", "Likely phishing", "Likely legitimate"}
+RESULT_TAGS = {
+    "High risk", "Needs review", "Low risk", "View analysis",
+    "Likely phishing", "Likely legitimate",
+    "Regular Mail", "Spam", "Phishing",
+    }
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_SIGNALS = {
     "impersonation": ("Does the email appear to impersonate a trusted person or organization?",
@@ -121,6 +126,51 @@ def _result_path(message_id: str) -> Path:
         raise ValueError("Invalid Mailpit message ID")
     return DATA_DIR / f"{safe_id}.json"
 
+def final_decision(result: dict) -> dict:
+    local_category = result.get("classification", {}).get("category")
+    jev_verdict = result.get("jev", {}).get("verdict")
+
+    # if it fails, review is recommended
+    if result.get("local_error"):
+        return {
+            "category": "Needs review",
+            "reason": "The local scanner could not analyze the email.",
+        }
+
+    # both assessments can flag as phishing
+    if local_category == "Phishing" or jev_verdict == "Likely phishing":
+        return {
+            "category": "Phishing",
+            "reason": "The local checks or Jev identified possible phishing.",
+        }
+
+    # only use the other categories with low Jev phishing score
+    if jev_verdict == "Likely legitimate":
+        if local_category == "Spam":
+            return {
+                "category": "Spam",
+                "reason": (
+                    "The local rules found promotional indicators, while Jev "
+                    "returned a low phishing likelihood."
+                ),
+            }
+
+        if local_category == "Regular Mail":
+            return {
+                "category": "Regular Mail",
+                "reason": (
+                    "The local category rules found no listed phishing or spam "
+                    "indicators, and Jev returned a low phishing likelihood."
+                ),
+            }
+
+    return {
+        "category": "Needs review",
+        "reason": (
+            "The available assessments were not conclusive. "
+            "Review the email and its findings."
+        ),
+    }
 
 def _risk_tag(result: dict) -> str:
     if result.get("jev", {}).get("verdict"):
@@ -140,8 +190,17 @@ def _education(result: dict) -> list[str]:
     lessons = []
     if "reply_to_domain_mismatch" in codes:
         lessons.append("Verify requests through a known address when replies go to a different domain.")
+    if "return_path_domain_mismatch" in codes:
+        lessons.append("The bounce address uses a different domain than the sender."
+                       "This can be legitimate, so check with with other warning signs."
+                       )
     if "display_mismatch" in codes:
         lessons.append("Read the real destination before clicking. Visible link text can hide another site.")
+    if "url_userinfo" in codes:
+        lessons.append(
+            "A link can put a familiar name before an @ symbol to hide "
+            "its real destination. Check the domain after the @."
+        )
     if "ip_address" in codes:
         lessons.append("A direct numeric IP address deserves extra caution because it hides the site name.")
     if "shortened_url" in codes:
@@ -170,6 +229,7 @@ def process_message(summary: dict) -> None:
                              "sender_check": {"sender": {"email_address": "Unavailable"}, "findings": []},
                              "local_error": "Local sender or link checks could not parse this message."}
                 result = {"jev": jev_review(raw_email, local), **local}
+                result["final_decision"] = final_decision(result)
                 result["message_id"] = message_id
                 result["subject"] = summary.get("Subject", "")
                 result["education"] = _education(local)
@@ -179,6 +239,10 @@ def process_message(summary: dict) -> None:
             temporary.replace(destination)
             existing_tags = [tag for tag in summary.get("Tags", []) if tag not in RESULT_TAGS]
             tags = existing_tags + [_risk_tag(result), "View analysis"]
+
+            category = result.get("final_decision", {}).get("category")
+            if category and category not in tags:
+                tags.append(category)
             _mailpit_request("/api/v1/tags", {"IDs": [message_id], "Tags": tags}, "PUT")
             return
         except (HTTPError, URLError, OSError, ValueError, json.JSONDecodeError):
@@ -188,7 +252,52 @@ def process_message(summary: dict) -> None:
 
 
 def render_result(result: dict) -> str:
+    final = result.get("final_decision", {})
+    final_category = final.get("category", "Not available")
+    final_reason = final.get(
+        "reason",
+        "A combined decision was not saved for this report.",
+    )
+    decision_colors = {
+        "Phishing": ("#b00020", "#fff0f1"),
+        "Regular Mail": ("#22803b", "#effaf1"),
+        "Spam": ("#ca8000", "#fff8e8"),
+        "Needs review": ("#64748b", "#f2f4f7"),
+    }
+
+    border_color, banner_color = decision_colors.get(
+        final_category,
+        ("#64748b", "#f2f4f7"),
+    )
+    classification = result.get("classification", {})
+    category = classification.get("category", "Not available")
+    category_reason = classification.get(
+        "reason",
+        "Classification was not available for this report.",
+    )
     sender = result["sender_check"]["sender"]
+    # section showing email header auth results
+    auth_headers = result["sender_check"].get("authentication_results", [])
+
+    if auth_headers:
+        auth_sections = []
+
+        for auth in auth_headers:
+            spf = ", ".join(auth.get("spf", [])) or "Not reported"
+            dkim = ", ".join(auth.get("dkim", [])) or "Not reported"
+            dmarc = ", ".join(auth.get("dmarc", [])) or "Not reported"
+
+            auth_sections.append(
+                f"<li>"
+                f"<strong>SPF:</strong> {html.escape(spf)}; "
+                f"<strong>DKIM:</strong> {html.escape(dkim)}; "
+                f"<strong>DMARC:</strong> {html.escape(dmarc)}"
+                f"</li>"
+            )
+
+        auth_details = "<ul>" + "".join(auth_sections) + "</ul>"
+    else:
+        auth_details = "<p>No authentication results found.</p>"
     findings = result["sender_check"]["findings"] + [
         finding for link in result["link_checks"] for finding in link["findings"]
     ]
@@ -219,34 +328,134 @@ def render_result(result: dict) -> str:
     link_rows = "".join(
         "<tr>"
         f"<td>{html.escape(link['url'])}</td>"
+        f"<td>{html.escape(urllib.parse.urlparse(link['url']).hostname or 'Unknown')}</td>"
         f"<td>{html.escape(link['risk'])}</td>"
         f"<td>{link['risk_points']}</td>"
         "</tr>"
         for link in result["link_checks"]
-    ) or '<tr><td colspan="3">No links found.</td></tr>'
+    ) or '<tr><td colspan="4">No links found.</td></tr>'
     return f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Email analysis</title>
+  <title>PhishNet - Email Analysis</title>
   <style>
-    body {{ font: 16px/1.5 Arial, sans-serif; max-width: 850px; margin: 2rem auto; padding: 0 1rem; color: #111; }}
-    table {{ border-collapse: collapse; width: 100%; }}
-    th, td {{ border: 1px solid #aaa; padding: .5rem; text-align: left; overflow-wrap: anywhere; }}
+    * {{
+      box-sizing: border-box;
+    }}
+
+    body {{
+      max-width: 850px;
+      margin: 24px auto;
+      padding: 20px;
+      border: 7px solid {border_color};
+      color: #111;
+      background: white;
+      font: 16px/1.5 Arial, sans-serif;
+    }}
+
+    h1 {{
+      margin: 12px 0;
+    }}
+
+    h2 {{
+      margin-top: 18px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #999;
+    }}
+
+    h3 {{
+      margin-bottom: 6px;
+    }}
+
+    p {{
+      margin: 8px 0;
+    }}
+
+    li {{
+      margin: 5px 0;
+    }}
+
+    .decision-banner {{
+      margin: 12px 0;
+      padding: 8px 10px;
+      border: 1px solid {border_color};
+      background: {banner_color};
+    }}
+
+    .decision-banner strong {{
+      color: {border_color};
+    }}
+
+    .table-wrap {{
+      overflow-x: auto;
+    }}
+
+    table {{
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      overflow-wrap: anywhere;
+    }}
+
+    th, td {{
+      padding: 5px;
+      border: 1px solid #999;
+      vertical-align: top;
+    }}
+
+    .note {{
+      color: #444;
+      font-size: 0.9em;
+    }}
+
+    @media (max-width: 600px) {{
+      body {{
+        margin: 10px;
+        padding: 14px;
+      }}
+    }}
   </style>
 </head>
 <body>
   <p><a href="{html.escape(MAILPIT_PUBLIC_URL, quote=True)}">Back to Mailpit</a></p>
-  <h1>Email analysis</h1>
+  <h1>PhishNet - Email Analysis</h1>
   <p><strong>Subject:</strong> {html.escape(result.get('subject', ''))}</p>
   <p><strong>Sender:</strong> {html.escape(sender['email_address'])}</p>
+  <div class="decision-banner">
+    <strong>Final decision: {html.escape(final_category)}</strong><br>
+    {html.escape(final_reason)}
+  </div>
+  <p><strong>Rule-based category:</strong> {html.escape(category)}</p>
+  <p>{html.escape(category_reason)}</p>
   {jev_section}
-  <h2>Local findings</h2>
+    <h2>Local findings</h2>
   <p>{local_score}</p>
   <ul>{finding_items}</ul>
-  <h2>Links</h2>
-  <table><thead><tr><th>Destination</th><th>Risk</th><th>Points</th></tr></thead><tbody>{link_rows}</tbody></table>
+
+  <h3>Reported authentication results</h3>
+  <p>
+    These results were read from the email headers. They have not been
+    independently verified and should only be trusted when they come from
+    a trusted mail server.
+  </p>
+  {auth_details}
+
+  <h3>Links</h3>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Full URL</th>
+        <th>Destination domain</th>
+        <th>Risk</th>
+        <th>Points</th>
+      </tr>
+    </thead>
+    <tbody>{link_rows}</tbody>
+</div>
+  </table>
   <h2>What to learn</h2>
   <ul>{lesson_items}</ul>
 </body>
