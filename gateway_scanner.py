@@ -1,11 +1,14 @@
 import smtplib
 import sys
 import html
+import os
+from pathlib import Path
 
 from email import policy
 from email.parser import BytesParser
 
 from email_checker import analyze_email
+from demo.analyzer import final_decision, jev_review
 
 def add_warning_banner(message, category):
     if message.is_multipart() or message.get_content_type() != "text/plain":
@@ -109,7 +112,27 @@ def main():
         # Run the existing local email checks.
         result = analyze_email(raw_email)
 
-        category = result["classification"]["category"]
+        # load the jev key from the vm
+        key_file = Path("/etc/phishnet/jev.key")
+
+        try:
+            os.environ["TYPESAFE_API_KEY"] = key_file.read_text(
+                encoding="utf-8"
+            ).strip()
+        except OSError:
+            # if the key isnt available say jev is unavailable
+            os.environ.pop("TYPESAFE_API_KEY", None)
+
+        # have jev review the email
+        jev = jev_review(raw_email, result)
+
+        # combine local and jev findings
+        combined = final_decision({
+            **result,
+            "jev": jev,
+        })
+
+        category = combined["category"]
         risk = result["risk"]
 
         # Add the category to the email as a header.
@@ -127,7 +150,7 @@ def main():
             print("PhishNet warning added.")
         else:
             print("Banner skipped: email is not a simple plain-text message.")
-            
+
         # Deliver the message to Mailpit on this machine.
         with smtplib.SMTP("127.0.0.1", 1025, timeout=10) as server:
             refused = server.sendmail(
@@ -140,7 +163,7 @@ def main():
             print("Mailpit did not accept the message.", file=sys.stderr)
             return 75
 
-        print(f"Local category: {category}")
+        print(f"Final category: {category}")
         print(f"Local risk: {risk}")
         print("Message accepted by Mailpit.")
         return 0
