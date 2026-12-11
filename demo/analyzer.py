@@ -134,7 +134,7 @@ def prepare_jev_state(state):
 
     return prepared_state, input_truncated
 
-def jev_review(raw_email: bytes, result: dict) -> dict:
+def _jev_review_chunk(raw_email: bytes, result: dict, chunk: dict) -> dict:
     key = os.environ.get("TYPESAFE_API_KEY", "").strip()
     if not key:
         return {"status": "Jev is disabled. This report shows local checks only."}
@@ -188,9 +188,16 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
                     "authentication-results",
                 }
             ],
-            "body_parts": content,
+            "body_parts": [chunk],
             "attachments": attachments,
-            "local_findings": result,
+            "local_findings": {
+                **result,
+                "sender_check": {
+                    key: value
+                    for key, value in result.get("sender_check", {}).items()
+                    if key not in {"received_headers", "authentication_results"}
+                },
+            },
         },
         "questions": {
             name: {
@@ -244,6 +251,91 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
         "input_truncated": input_truncated,
     }
 
+
+def jev_review(raw_email: bytes, result: dict) -> dict:
+    message = BytesParser(policy=policy.default).parsebytes(raw_email)
+    chunks = []
+
+    for part in message.walk():
+        if (
+            part.is_multipart()
+            or part.get_content_disposition() == "attachment"
+            or part.get_filename()
+        ):
+            continue
+
+        kind = part.get_content_type()
+
+        if kind not in {"text/plain", "text/html"}:
+            continue
+
+        raw = part.get_payload(decode=True) or b""
+
+        try:
+            body = raw.decode(
+                part.get_content_charset() or "utf-8",
+                errors="replace",
+            )
+        except LookupError:
+            body = raw.decode("utf-8", errors="replace")
+
+        chunks.extend(
+            {
+                "content_type": kind,
+                "text": body[i:i + 3400],
+            }
+            for i in range(0, len(body), 3400)
+        )
+
+    if not chunks:
+        chunks = [{"content_type": "text/plain", "text": ""}]
+
+    if len(chunks) > 8:
+        return {
+            "status": (
+                "Message exceeds the assessment limit. "
+                "Review the local findings."
+            )
+        }
+
+    reviews = [
+        _jev_review_chunk(raw_email, result, chunk)
+        for chunk in chunks
+    ]
+
+    if any(not review.get("verdict") for review in reviews):
+        return {
+            "status": (
+                "Jev could not assess every section. "
+                "Review the local findings."
+            )
+        }
+
+    probabilities = {
+        name: max(
+            review["probabilities"][name]
+            for review in reviews
+        )
+        for name in reviews[0]["probabilities"]
+    }
+
+    phishing = probabilities["phishing"]
+
+    if phishing >= 0.8:
+        verdict = "Likely phishing"
+    elif phishing <= 0.2 and result["risk"] != "HIGH":
+        verdict = "Low phishing likelihood"
+    else:
+        verdict = "Needs review"
+
+    return {
+        "verdict": verdict,
+        "probabilities": probabilities,
+        "input_truncated": any(
+            review.get("input_truncated")
+            for review in reviews
+        ),
+    }
 
 def _mailpit_request(path: str, data: dict | None = None, method: str = "GET") -> bytes:
     body = json.dumps(data).encode() if data is not None else None
@@ -318,7 +410,7 @@ def final_decision(result: dict) -> dict:
         }
 
     # only use Regular Mail when jev reports low phishing and spam estimates
-    if local_category == "Regular Mail" and spam_probability <= 0.2:
+    if local_category == "Regular Mail" and spam_probability <= 0.6:
         return {
             "category": "Regular Mail",
             "reason": (
