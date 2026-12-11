@@ -2,6 +2,7 @@ import smtplib
 import sys
 import html
 import os
+import re
 from pathlib import Path
 
 from email import policy
@@ -11,7 +12,13 @@ from email_checker import analyze_email
 from demo.analyzer import final_decision, jev_review
 
 def add_warning_banner(message, category):
-    if message.is_multipart() or message.get_content_type() != "text/plain":
+    # handle basic HTML emails
+    if message.is_multipart():
+        return False
+
+    content_type = message.get_content_type()
+
+    if content_type not in {"text/plain", "text/html"}:
         return False
 
     original_text = message.get_content()
@@ -47,6 +54,38 @@ def add_warning_banner(message, category):
         category,
         styles["Needs review"],
     )
+
+    # add banner to an existing HTML email
+    if content_type == "text/html":
+        banner = f"""\
+<div style="border: 5px solid {color}; padding: 14px; margin-bottom: 16px;">
+  <div style="border: 1px solid {color}; background: {background}; padding: 10px;">
+    <strong style="color: {color};">PhishNet: {html.escape(heading)}</strong>
+    <p>{html.escape(advice)}</p>
+  </div>
+</div>
+"""
+
+        # put the banner immediately after the first body tag
+        body_tag = re.search(
+            r"<body\b[^>]*>",
+            original_text,
+            flags=re.IGNORECASE,
+        )
+
+        if body_tag:
+            position = body_tag.end()
+            updated_html = (
+                original_text[:position]
+                + banner
+                + original_text[position:]
+            )
+        else:
+            # some HTML emails dont have the body tag
+            updated_html = banner + original_text
+
+        message.set_content(updated_html, subtype="html")
+        return True
 
     # keep a plain-text version for email clients that don't display HTML.
     text_version = (
