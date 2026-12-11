@@ -233,6 +233,12 @@ def main():
         else:
             print(f"Jev status: {jev.get('status', 'No verdict returned.')}")
 
+        probabilities = jev.get("probabilities", {})
+
+        if "phishing" in probabilities and "spam" in probabilities:
+            print(f"Jev phishing estimate: {probabilities['phishing']:.0%}")
+            print(f"Jev spam estimate: {probabilities['spam']:.0%}")
+
         # combine local and jev findings
         combined = final_decision({
             **result,
