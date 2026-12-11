@@ -329,11 +329,21 @@ def classify_email(message: EmailMessage, sender: dict, links: list) -> dict:
     # These link indicators can suggest an attempt to disguise a destination.
     phishing_codes = {"url_userinfo", "display_mismatch"}
 
-    if finding_codes & phishing_codes:
+def classify_email(message: EmailMessage, score: int) -> dict:
+    # classify high and medium risk messages using local score
+    if score >= 70:
         return {
             "category": "Phishing",
-            "reason": "A link contains a possible destination-disguising indicator.",
+            "reason": f"The local risk score is {score}/100, which is high.",
         }
+
+    if score >= 30:
+        return {
+            "category": "Needs review",
+            "reason": f"The local risk score is {score}/100, which is medium.",
+        }
+
+    # low risk messages continue to the existing spam check
 
     # Combine the subject and readable message text for simple phrase checks.
     text_parts = [str(message.get("Subject", ""))]
@@ -408,16 +418,14 @@ def analyze_email(raw_email: bytes) -> dict:
             "header_error": True,
         }
     links = [check_link(href, text) for href, text in extract_links(message)]
-    classification = classify_email(message, sender, links)
-    # an email with uncheckable sender headers should not default to regular
-    if sender.get("header_error") and classification["category"] == "Regular Mail":
-        classification = {
-            "category": "Needs review",
-            "reason": "The sender headers could not be checked reliably.",
-        }
+
     highest_link_score = max((link["risk_points"] for link in links), default=0)
     score = min(sender["risk_points"] + highest_link_score, 100)
     rating = "HIGH" if score >= 70 else "MEDIUM" if score >= 30 else "LOW"
+
+    # choose the local category after calculating score
+    classification = classify_email(message, score)
+    
     return {
         "risk": rating,
         "risk_points": score,
