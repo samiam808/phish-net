@@ -282,6 +282,23 @@ def main():
         else:
             explanation = combined["reason"]
 
+        # show jevs estimates when both are available
+        probabilities = jev.get("probabilities", {})
+
+        phishing_estimate = probabilities.get("phishing")
+        spam_estimate = probabilities.get("spam")
+
+        if phishing_estimate is not None and spam_estimate is not None:
+            explanation += (
+                f" Jev estimates: phishing {phishing_estimate:.0%}, "
+                f"spam {spam_estimate:.0%}."
+            )
+
+        if jev.get("input_truncated"):
+            explanation += (
+                " Some message data was shortened before Jev reviewed it."
+            )
+
         banner_added = add_warning_banner(message, category, explanation)
 
         if banner_added:
@@ -289,7 +306,7 @@ def main():
         else:
             print("Banner skipped: email is not a simple plain-text message.")
 
-        # Deliver the message to Mailpit on this machine.
+        # send the message to mailpit on this machine
         with smtplib.SMTP("127.0.0.1", 1025, timeout=10) as server:
             refused = server.sendmail(
                 sender,

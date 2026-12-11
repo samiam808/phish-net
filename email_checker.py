@@ -8,7 +8,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 
 URL_PATTERN = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -74,8 +74,52 @@ def check_sender(message: EmailMessage) -> dict:
         "return_path_domain": None,
         "authentication_results": [],
         "findings": [],
+        "received_headers": [],
         "risk_points": 0,
     }
+
+    # check for an email address in senders display name
+    display_addresses = re.findall(
+        r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}",
+        sender["display_name"],
+        flags=re.IGNORECASE,
+    )
+
+    for displayed_address in display_addresses:
+        displayed_domain = displayed_address.rsplit("@", 1)[1].lower()
+
+        if displayed_domain != sender["domain"]:
+            result["findings"].append(
+                {
+                    "code": "display_name_domain_mismatch",
+                    "points": 20,
+                    "reason": (
+                        "The sender's display name contains an email address "
+                        f"from {displayed_domain}, but the actual sender "
+                        f"address uses {sender['domain']}."
+                    ),
+                }
+            )
+            break
+
+    # collect the mail-routing headers that came with the message
+    received_headers = message.get_all("Received", [])
+    result["received_headers"] = [
+        str(header) for header in received_headers
+    ]
+
+    # a message with a long chain should be reviewed
+    if len(received_headers) > 15:
+        result["findings"].append(
+            {
+                "code": "many_received_headers",
+                "points": 5,
+                "reason": (
+                    f"The message contains {len(received_headers)} Received "
+                    "headers. Review the routing chain if needed."
+                ),
+            }
+        )
 
     # check if the "reply-to" domain is different from "from"
     reply_headers = message.get_all("Reply-To", [])
@@ -204,6 +248,39 @@ def check_link(href: str, display_text: str = "") -> dict:
 
     # check for an @ in urls
     parsed_url = urlparse(href)
+
+    # check for a url in common redirect parameters
+    redirect_parameters = {
+        "redirect",
+        "redirect_uri",
+        "return",
+        "returnurl",
+        "next",
+        "url",
+    }
+
+    for name, value in parse_qsl(parsed_url.query, keep_blank_values=True):
+        if name.lower() not in redirect_parameters:
+            continue
+
+        destination = urlparse(value)
+
+        if (
+            destination.scheme.lower() in {"http", "https"}
+            and destination.hostname
+            and destination.hostname.lower() != host
+        ):
+            findings.append(
+                {
+                    "code": "external_redirect_parameter",
+                    "points": 20,
+                    "reason": (
+                        "A URL parameter points to a different domain: "
+                        f"{destination.hostname.lower()}."
+                    ),
+                }
+            )
+            break
 
     if parsed_url.username is not None or parsed_url.password is not None:
         findings.append(
