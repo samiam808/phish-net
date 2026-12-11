@@ -134,30 +134,37 @@ def prepare_jev_state(state):
 
     return prepared_state, input_truncated
 
+def _phishing_verdict(probability: float, local_risk: str) -> str:
+    if probability >= 0.8:
+        return "Likely phishing"
+
+    if probability <= 0.2 and local_risk != "HIGH":
+        return "Low phishing likelihood"
+
+    return "Needs review"
+
 def _jev_review_chunk(raw_email: bytes, result: dict, chunk: dict) -> dict:
     key = os.environ.get("TYPESAFE_API_KEY", "").strip()
     if not key:
         return {"status": "Jev is disabled. This report shows local checks only."}
 
     message = BytesParser(policy=policy.default).parsebytes(raw_email)
-    content, attachments = [], []
+    attachments = []
     parts = [message]
+
     while parts:
         part = parts.pop()
-        kind = part.get_content_type()
         filename = part.get_filename()
+
         if filename or part.get_content_disposition() == "attachment":
-            attachments.append({"filename": filename, "content_type": kind,
-                                "size": len(part.get_payload(decode=True) or b"")})
+            attachments.append({
+                "filename": filename,
+                "content_type": part.get_content_type(),
+                "size": len(part.get_payload(decode=True) or b""),
+            })
+
         elif part.is_multipart():
             parts.extend(reversed(list(part.iter_parts())))
-        elif kind in {"text/plain", "text/html"}:
-            payload = part.get_payload(decode=True) or b""
-            try:
-                body = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
-            except LookupError:
-                body = payload.decode("utf-8", errors="replace")
-            content.append({"content_type": kind, "text": body})
 
     questions = {
         "phishing": (
@@ -238,13 +245,10 @@ def _jev_review_chunk(raw_email: bytes, result: dict, chunk: dict) -> dict:
     except (OSError, KeyError, TypeError, ValueError):
         return {"status": "Jev could not return a usable assessment. Review the local findings."}
 
-    probability = probabilities["phishing"]
-    if probability >= 0.8:
-        verdict = "Likely phishing"
-    elif probability <= 0.2 and result["risk"] != "HIGH":
-        verdict = "Low phishing likelihood"
-    else:
-        verdict = "Needs review"
+    verdict = _phishing_verdict(
+        probabilities["phishing"],
+        result["risk"],
+    )
     return {
         "verdict": verdict,
         "probabilities": probabilities,
@@ -319,14 +323,10 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
         for name in reviews[0]["probabilities"]
     }
 
-    phishing = probabilities["phishing"]
-
-    if phishing >= 0.8:
-        verdict = "Likely phishing"
-    elif phishing <= 0.2 and result["risk"] != "HIGH":
-        verdict = "Low phishing likelihood"
-    else:
-        verdict = "Needs review"
+    verdict = _phishing_verdict(
+        probabilities["phishing"],
+        result["risk"],
+    )
 
     return {
         "verdict": verdict,
