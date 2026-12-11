@@ -1,21 +1,16 @@
 import html
 import json
 import os
-import smtplib
 import threading
 import time
-import urllib.parse
 from email import policy
-from email.message import EmailMessage
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
-
-from email_checker import analyze_email
-from demo.send_demo_email import DEMO_RECIPIENT, message as demo_message
+from send_demo_email import demo_page, custom_message, send_demo
 
 
 MAILPIT_URL = os.environ.get("MAILPIT_URL", "http://localhost:8025").rstrip("/")
@@ -756,66 +751,6 @@ def render_result(result: dict) -> str:
 </html>"""
 
 
-def custom_message(fields: dict[str, list[str]]) -> EmailMessage:
-    email = EmailMessage()
-    email["To"] = DEMO_RECIPIENT
-    for field, header in (("sender", "From"), ("reply_to", "Reply-To"), ("subject", "Subject")):
-        value = fields.get(field, [""])[0].strip()
-        if field == "reply_to" and not value:
-            continue
-        if not value or len(value) > 240 or any(ord(c) < 32 for c in value):
-            raise ValueError(f"Enter a valid {header} (up to 240 characters).")
-        email[header] = value
-        if field != "subject":
-            address_header = email[header]
-            if address_header.defects or len(address_header.addresses) != 1:
-                raise ValueError(f"Enter one valid email address in {header}.")
-            address = address_header.addresses[0]
-            if not address.username or not address.domain:
-                raise ValueError(f"Enter a complete email address in {header}.")
-    body = fields.get("body", [""])[0]
-    if not body.strip() or len(body) > 4000:
-        raise ValueError("Enter a message of up to 4,000 characters.")
-    email.set_content(body)
-    return email
-
-
-def demo_page(status: str = "", fields: dict[str, list[str]] | None = None) -> bytes:
-    fields = fields or {}
-    sender, reply_to, subject, body = (
-        html.escape(fields.get(name, [""])[0], quote=True)
-        for name in ("sender", "reply_to", "subject", "body")
-    )
-    return f"""<!doctype html>
-<html lang="en"><head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Email checker demo</title>
-  <style>
-    body {{ max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }}
-    input, textarea {{ width: 100%; box-sizing: border-box; font: inherit; }}
-    button {{ font: inherit; margin: 0 .4rem .4rem 0; }}
-  </style>
-</head><body>
-  <h1>Email checker demo</h1>
-  <p><a href="{html.escape(MAILPIT_PUBLIC_URL, quote=True)}" target="_blank" rel="noopener">Open Mailpit</a></p>
-  <p role="status">{html.escape(status)}</p>
-  <h2>Send a sample</h2>
-  <form method="post" action="/demo/send">
-    <button name="kind" value="legitimate">Send legitimate example</button>
-    <button name="kind" value="phishing">Send phishing example</button>
-  </form>
-  <h2>Write a test email</h2>
-  <form method="post" action="/demo/send">
-    <p><label>From <input name="sender" required maxlength="240" placeholder="Name &lt;sender@example.test&gt;" value="{sender}"></label></p>
-    <p><label>Reply-To (optional) <input name="reply_to" maxlength="240" value="{reply_to}"></label></p>
-    <p><label>Subject <input name="subject" required maxlength="240" value="{subject}"></label></p>
-    <p><label>Message <textarea name="body" rows="6" required maxlength="4000">{body}</textarea></label></p>
-    <button name="kind" value="custom">Send to Mailpit</button>
-  </form>
-</body></html>""".encode()
-
-
 class Handler(BaseHTTPRequestHandler):
     def _send(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
@@ -829,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path = url.path
         if path == "/demo" and self.headers.get("Host") in DEMO_HOSTS:
-            status = "Sent to Mailpit. Look for the new message and its View analysis tag." if url.query == "sent" else ""
+            status = "Sent to Postfix. Open Mailpit to see the result." if url.query == "sent" else ""
             self._send(200, "text/html; charset=utf-8", demo_page(status))
             return
         if path == "/health":
@@ -850,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         if path == "/demo/send":
-            self.send_demo()
+            send_demo(self)
             return
         if path != "/mailpit-webhook":
             self._send(404, "text/plain; charset=utf-8", b"Not found")
@@ -867,35 +802,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         threading.Thread(target=process_message, args=(summary,), daemon=True).start()
         self._send(202, "text/plain; charset=utf-8", b"Accepted")
-
-    def send_demo(self) -> None:
-        host = self.headers.get("Host")
-        if host not in DEMO_HOSTS or self.headers.get("Origin") != f"http://{host}":
-            self._send(403, "text/plain; charset=utf-8", b"Open the local demo controls to send mail.")
-            return
-        fields = {}
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 65_536 or self.headers.get_content_type() != "application/x-www-form-urlencoded":
-                raise ValueError("The demo form could not be read.")
-            fields = parse_qs(self.rfile.read(length).decode(), max_num_fields=8)
-            kind = fields.get("kind", ["custom"])[0]
-            if kind not in {"legitimate", "phishing", "custom"}:
-                raise ValueError("Choose a demo sample or write a test email.")
-            email = custom_message(fields) if kind == "custom" else demo_message(kind)
-        except ValueError as error:
-            self._send(400, "text/html; charset=utf-8", demo_page(str(error), fields))
-            return
-        try:
-            with smtplib.SMTP(MAILPIT_SMTP_HOST, MAILPIT_SMTP_PORT, timeout=5) as smtp:
-                smtp.send_message(email, to_addrs=[DEMO_RECIPIENT])
-        except (OSError, ValueError):
-            self._send(503, "text/html; charset=utf-8", demo_page("Mailpit could not accept the message. Check that the demo is running and try again.", fields))
-            return
-        self.send_response(303)
-        self.send_header("Location", "/demo?sent")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
 
     def log_message(self, format: str, *args) -> None:
         print(f"{self.address_string()} {format % args}")
