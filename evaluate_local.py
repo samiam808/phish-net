@@ -22,7 +22,8 @@ def evaluate_folder(folder):
             counts[category] += 1
         except Exception as error:
             counts["Could not analyze"] += 1
-            errors[type(error).__name__] += 1
+            error_description = f"{type(error).__name__}: {error}"
+            errors[error_description] += 1
 
     return len(files), counts, errors
 
