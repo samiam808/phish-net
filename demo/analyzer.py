@@ -296,7 +296,7 @@ def final_decision(result: dict) -> dict:
         }
 
     # if jev is unavailable or uncertain about phishing, request review
-    if jev_verdict != "Likely legitimate":
+    if jev_verdict != "Low phishing likelihood":
         return {
             "category": "Needs review",
             "reason": "The phishing assessment was unavailable or uncertain.",
