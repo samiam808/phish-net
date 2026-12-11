@@ -46,6 +46,65 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
+def prepare_jev_state(state):
+    """
+    Clean text and limit the amount of email data sent to Jev.
+
+    Returns the prepared state and whether any data was shortened.
+    """
+    remaining = 6000
+    truncated = False
+
+    def prepare(value):
+        nonlocal remaining, truncated
+
+        if isinstance(value, str):
+            # replace invalid unicode characters
+            cleaned = value.encode(
+                "utf-8",
+                errors="replace",
+            ).decode("utf-8")
+
+            # remove control characters other than common whitespace
+            cleaned = "".join(
+                char
+                for char in cleaned
+                if ord(char) >= 32 or char in "\n\r\t"
+            )
+
+            # Limit each string and the total text sent to Jev.
+            allowed = min(len(cleaned), 1500, remaining)
+
+            if allowed < len(cleaned):
+                truncated = True
+
+            remaining -= allowed
+            return cleaned[:allowed]
+
+        if isinstance(value, dict):
+            items = list(value.items())
+
+            if len(items) > 30:
+                truncated = True
+
+            return {
+                key: prepare(item)
+                for key, item in items[:30]
+            }
+
+        if isinstance(value, (list, tuple)):
+            if len(value) > 30:
+                truncated = True
+
+            return [
+                prepare(item)
+                for item in value[:30]
+            ]
+
+        return value
+
+    prepared = prepare(state)
+    return prepared, truncated
 
 def jev_review(raw_email: bytes, result: dict) -> dict:
     key = os.environ.get("TYPESAFE_API_KEY", "").strip()
@@ -92,6 +151,7 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
             for name, question in questions.items()
         },
     }
+    payload["state"], input_truncated = prepare_jev_state(payload["state"])
     request = Request(JEV_URL, data=json.dumps(payload).encode(), headers={
         "Authorization": f"Bearer {key}", "Content-Type": "application/json",
     }, method="POST")
@@ -124,7 +184,11 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
         verdict = "Likely legitimate"
     else:
         verdict = "Needs review"
-    return {"verdict": verdict, "probabilities": probabilities}
+    return {
+        "verdict": verdict,
+        "probabilities": probabilities,
+        "input_truncated": input_truncated,
+    }
 
 
 def _mailpit_request(path: str, data: dict | None = None, method: str = "GET") -> bytes:
@@ -159,6 +223,15 @@ def final_decision(result: dict) -> dict:
         return {
             "category": "Phishing",
             "reason": "The local checks or Jev identified possible phishing.",
+        }
+
+    # dont mark a message as regular or spam when jev saw shortened input
+    if jev.get("input_truncated"):
+        return {
+            "category": "Needs review",
+            "reason": (
+                "Some message data was shortened before Jev reviewed it."
+            ),
         }
 
     # dont call the message regular if sender headers couldnt be checked
