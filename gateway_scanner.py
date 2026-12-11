@@ -1,11 +1,82 @@
 import smtplib
 import sys
+import html
 
 from email import policy
 from email.parser import BytesParser
 
 from email_checker import analyze_email
 
+def add_warning_banner(message, category):
+    if message.is_multipart() or message.get_content_type() != "text/plain":
+        return False
+
+    original_text = message.get_content()
+
+    styles = {
+        "Phishing": (
+            "#b00020",
+            "#fff0f1",
+            "Possible phishing",
+            "Do not click links or reply until you verify the sender.",
+        ),
+        "Spam": (
+            "#ca8000",
+            "#fff8e8",
+            "Possible spam",
+            "Be cautious with unexpected promotional messages.",
+        ),
+        "Regular Mail": (
+            "#22803b",
+            "#effaf1",
+            "No listed warning signs found",
+            "Continue to verify unexpected requests independently.",
+        ),
+        "Needs review": (
+            "#64748b",
+            "#f2f4f7",
+            "This message needs review",
+            "Verify the sender and request before taking action.",
+        ),
+    }
+
+    color, background, heading, advice = styles.get(
+        category,
+        styles["Needs review"],
+    )
+
+    # keep a plain-text version for email clients that don't display HTML.
+    text_version = (
+        f"PHISHNET: {heading}\n"
+        f"{advice}\n"
+        "\n"
+        "----- Original message -----\n"
+        f"{original_text}"
+    )
+
+    html_version = f"""\
+<!doctype html>
+<html>
+<body style="font-family: Arial, sans-serif; color: #111;">
+  <div style="border: 5px solid {color}; padding: 14px;">
+    <div style="border: 1px solid {color}; background: {background};
+                padding: 10px; margin-bottom: 16px;">
+      <strong style="color: {color};">PhishNet: {html.escape(heading)}</strong>
+      <p>{html.escape(advice)}</p>
+    </div>
+
+    <strong>Original message:</strong>
+    <pre style="white-space: pre-wrap; font-family: Arial, sans-serif;">{html.escape(original_text)}</pre>
+  </div>
+</body>
+</html>
+"""
+
+    # give the plain-text and HTML versions
+    message.set_content(text_version)
+    message.add_alternative(html_version, subtype="html")
+
+    return True
 
 def main():
     # The sender and recipient are passed in when the script runs.
@@ -50,6 +121,13 @@ def main():
 
         message["X-PhishNet-Category"] = category
 
+        banner_added = add_warning_banner(message, category)
+
+        if banner_added:
+            print("PhishNet warning added.")
+        else:
+            print("Banner skipped: email is not a simple plain-text message.")
+            
         # Deliver the message to Mailpit on this machine.
         with smtplib.SMTP("127.0.0.1", 1025, timeout=10) as server:
             refused = server.sendmail(
