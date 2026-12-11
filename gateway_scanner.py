@@ -126,6 +126,11 @@ def main():
         # have jev review the email
         jev = jev_review(raw_email, result)
 
+        if jev.get("verdict"):
+            print(f"Jev verdict: {jev['verdict']}")
+        else:
+            print(f"Jev status: {jev.get('status', 'No verdict returned.')}")
+
         # combine local and jev findings
         combined = final_decision({
             **result,
