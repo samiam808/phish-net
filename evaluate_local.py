@@ -37,6 +37,7 @@ def print_results(label, total, counts, errors):
         "Regular Mail",
         "Spam",
         "Phishing",
+        "Needs review",
         "Could not analyze",
     ):
         print(f"{category}: {counts[category]}")

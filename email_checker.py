@@ -307,9 +307,37 @@ def classify_email(message: EmailMessage, sender: dict, links: list) -> dict:
 
 def analyze_email(raw_email: bytes) -> dict:
     message = BytesParser(policy=policy.default).parsebytes(raw_email)
-    sender = check_sender(message)
+    try:
+        sender = check_sender(message)
+    except ValueError as error:
+        # continue analyzing the email even if the sender headers are messed up
+        sender = {
+            "sender": {
+                "display_name": "",
+                "email_address": "Unavailable",
+                "domain": "",
+            },
+            "reply_to_domain": None,
+            "return_path_domain": None,
+            "authentication_results": [],
+            "findings": [
+                {
+                    "code": "sender_header_error",
+                    "points": 30,
+                    "reason": f"Sender headers could not be checked: {error}",
+                }
+            ],
+            "risk_points": 30,
+            "header_error": True,
+        }
     links = [check_link(href, text) for href, text in extract_links(message)]
     classification = classify_email(message, sender, links)
+    # an email with uncheckable sender headers should not default to regular
+    if sender.get("header_error") and classification["category"] == "Regular Mail":
+        classification = {
+            "category": "Needs review",
+            "reason": "The sender headers could not be checked reliably.",
+        }
     highest_link_score = max((link["risk_points"] for link in links), default=0)
     score = min(sender["risk_points"] + highest_link_score, 100)
     rating = "HIGH" if score >= 70 else "MEDIUM" if score >= 30 else "LOW"
