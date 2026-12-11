@@ -617,7 +617,7 @@ def render_result(result: dict) -> str:
     link_rows = "".join(
         "<tr>"
         f"<td>{html.escape(link['url'])}</td>"
-        f"<td>{html.escape(urllib.parse.urlparse(link['url']).hostname or 'Unknown')}</td>"
+        f"<td>{html.escape(urlparse(link['url']).hostname or 'Unknown')}</td>"
         f"<td>{html.escape(link['risk'])}</td>"
         f"<td>{link['risk_points']}</td>"
         "</tr>"

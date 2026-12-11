@@ -17,8 +17,8 @@ a warning to the email before delivering it to a Mailpit test inbox.
 
 - `gateway_scanner.py`: Gateway processing and warning banners.
 - `email_checker.py`: Sender and link checks.
-- `demo/analyzer.py`: Jev review and classification functions.
-- `demo/send_demo_email.py`: Example messages used by the analyzer.
+- `analyzer.py`: Jev review, classification, tags, and the review page.
+- `send_demo_email.py`: The demo page and test emails.
 - `evaluate_local.py`: Evaluates the local scanner.
 - `evaluate_jev.py`: Evaluates the local scanner with Jev.
 - `evaluate_phishing_pot.py`: Evaluates a phishing-pot sample.
