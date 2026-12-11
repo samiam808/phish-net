@@ -11,7 +11,7 @@ from email.parser import BytesParser
 from email_checker import analyze_email
 from demo.analyzer import final_decision, jev_review
 
-def add_warning_banner(message, category):
+def add_warning_banner(message, category, explanation=""):
     # handle basic HTML emails
     if message.is_multipart():
         # leave signed, encrypted, and embedded-message structures alone
@@ -64,6 +64,7 @@ def add_warning_banner(message, category):
             plain_part.set_content(
                 f"PHISHNET: {heading}\n"
                 f"{advice}\n"
+                f"Why: {explanation}\n"
                 "\n"
                 "----- Original message -----\n"
                 f"{original_plain}"
@@ -71,7 +72,7 @@ def add_warning_banner(message, category):
 
         if html_part is not None:
             # reuse the existing HTML banner logic
-            add_warning_banner(html_part, category)
+            add_warning_banner(html_part, category, explanation)
 
         return True
 
@@ -121,6 +122,7 @@ def add_warning_banner(message, category):
   <div style="border: 1px solid {color}; background: {background}; padding: 10px;">
     <strong style="color: {color};">PhishNet: {html.escape(heading)}</strong>
     <p>{html.escape(advice)}</p>
+    <p><strong>Why:</strong> {html.escape(explanation)}</p>
   </div>
 </div>
 """
@@ -150,6 +152,7 @@ def add_warning_banner(message, category):
     text_version = (
         f"PHISHNET: {heading}\n"
         f"{advice}\n"
+        f"Why: {explanation}\n"
         "\n"
         "----- Original message -----\n"
         f"{original_text}"
@@ -164,6 +167,7 @@ def add_warning_banner(message, category):
                 padding: 10px; margin-bottom: 16px;">
       <strong style="color: {color};">PhishNet: {html.escape(heading)}</strong>
       <p>{html.escape(advice)}</p>
+      <p><strong>Why:</strong> {html.escape(explanation)}</p>
     </div>
 
     <strong>Original message:</strong>
@@ -247,7 +251,32 @@ def main():
 
         message["X-PhishNet-Category"] = category
 
-        banner_added = add_warning_banner(message, category)
+        # collect the reasons found by the local sender and link checks
+        reasons = [
+            finding["reason"]
+            for finding in result["sender_check"]["findings"]
+        ]
+
+        for link in result["link_checks"]:
+            for finding in link["findings"]:
+                reasons.append(finding["reason"])
+
+        # include the local spam explanation when it gets triggered
+        local_classification = result.get("classification", {})
+        if local_classification.get("category") == "Spam":
+            reasons.append(local_classification["reason"])
+
+        # include jev when it flags phishing
+        if jev.get("verdict") == "Likely phishing":
+            reasons.append("Jev assessed this message as likely phishing.")
+
+        # keep the email banner short
+        if reasons:
+            explanation = " ".join(reasons[:3])
+        else:
+            explanation = combined["reason"]
+
+        banner_added = add_warning_banner(message, category, explanation)
 
         if banner_added:
             print("PhishNet warning added.")
