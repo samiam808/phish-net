@@ -11,7 +11,7 @@ from email import policy
 from email.parser import BytesParser
 
 from email_checker import analyze_email
-from demo.analyzer import _education, final_decision, jev_review
+from analyzer import _education, final_decision, jev_review
 
 def add_warning_banner(message, category, explanation="", review_url=""):
     # handle basic HTML emails
