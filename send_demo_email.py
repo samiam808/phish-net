@@ -104,7 +104,7 @@ def demo_page(
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PhisNet Demo</title>
+    <title>PhishNet Demo</title>
 
     <style>
         body {{
