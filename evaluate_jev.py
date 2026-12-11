@@ -36,7 +36,11 @@ def evaluate(label, files):
             jev = jev_review(raw_email, local)
 
             if not jev.get("verdict"):
-                failures["Jev unavailable or invalid response"] += 1
+                status = jev.get(
+                    "status",
+                    "Jev returned no verdict or status",
+                )
+                failures[status] += 1
 
             decision = final_decision({
                 **local,
