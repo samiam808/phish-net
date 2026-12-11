@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
-from send_demo_email import demo_page, custom_message, send_demo
+from send_demo_email import demo_page, send_demo
 
 
 MAILPIT_URL = os.environ.get("MAILPIT_URL", "http://localhost:8025").rstrip("/")
@@ -18,8 +18,6 @@ MAILPIT_PUBLIC_URL = os.environ.get(
     "MAILPIT_PUBLIC_URL",
     "http://127.0.0.1:8025",
 ).rstrip("/")
-MAILPIT_SMTP_HOST = os.environ.get("MAILPIT_SMTP_HOST", "localhost")
-MAILPIT_SMTP_PORT = int(os.environ.get("MAILPIT_SMTP_PORT", "1026"))
 DEMO_HOSTS = {"localhost:8080", "127.0.0.1:8080"}
 DATA_DIR = Path(
     os.environ.get(
@@ -426,14 +424,6 @@ def final_decision(result: dict) -> dict:
         "category": "Needs review",
         "reason": "The spam assessment was not conclusive.",
     }
-
-def _risk_tag(result: dict) -> str:
-    if result.get("jev", {}).get("verdict"):
-        return result["jev"]["verdict"]
-    if os.environ.get("TYPESAFE_API_KEY", "").strip():
-        return "Needs review"
-    return {"HIGH": "High risk", "MEDIUM": "Needs review", "LOW": "Low risk"}[result["risk"]]
-
 
 def _education(result: dict) -> list[str]:
     codes = {

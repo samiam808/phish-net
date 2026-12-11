@@ -14,78 +14,6 @@ from email_checker import analyze_email
 from analyzer import _education, final_decision, jev_review
 
 def add_warning_banner(message, category, explanation="", review_url=""):
-    # handle basic HTML emails
-    if message.is_multipart():
-        # leave signed, encrypted, and embedded-message structures alone
-        unsupported_types = {
-            "multipart/signed",
-            "multipart/encrypted",
-            "multipart/related",
-            "message/rfc822",
-        }
-
-        if any(
-            part.get_content_type() in unsupported_types
-            for part in message.walk()
-        ):
-            return False
-
-        plain_part = message.get_body(preferencelist=("plain",))
-        html_part = message.get_body(preferencelist=("html",))
-
-        if plain_part is None and html_part is None:
-            return False
-
-        headings = {
-            "Phishing": (
-                "Possible phishing",
-                "Do not click links or reply until you verify the sender.",
-            ),
-            "Spam": (
-                "Possible spam",
-                "Be cautious with unexpected promotional messages.",
-            ),
-            "Regular Mail": (
-                "No listed warning signs found",
-                "Continue to verify unexpected requests independently.",
-            ),
-            "Needs review": (
-                "This message needs review",
-                "Verify the sender and request before taking action.",
-            ),
-        }
-
-        heading, advice = headings.get(
-            category,
-            headings["Needs review"],
-        )
-
-        if plain_part is not None:
-            original_plain = plain_part.get_content()
-
-            plain_part.set_content(
-                f"PHISHNET: {heading}\n"
-                f"{advice}\n"
-                f"Why: {explanation}\n"
-                f"Review: {review_url}\n"
-                "\n"
-                "----- Original message -----\n"
-                f"{original_plain}"
-            )
-
-        if html_part is not None:
-            # reuse the existing HTML banner logic
-            add_warning_banner(html_part, category, explanation, review_url)
-
-        return True
-
-    content_type = message.get_content_type()
-
-    if content_type not in {"text/plain", "text/html"}:
-        return False
-
-    original_text = message.get_content()
-
     styles = {
         "Phishing": (
             "#b00020",
@@ -117,6 +45,54 @@ def add_warning_banner(message, category, explanation="", review_url=""):
         category,
         styles["Needs review"],
     )
+
+    # handle basic HTML emails
+    if message.is_multipart():
+        # leave signed, encrypted, and embedded-message structures alone
+        unsupported_types = {
+            "multipart/signed",
+            "multipart/encrypted",
+            "multipart/related",
+            "message/rfc822",
+        }
+
+        if any(
+            part.get_content_type() in unsupported_types
+            for part in message.walk()
+        ):
+            return False
+
+        plain_part = message.get_body(preferencelist=("plain",))
+        html_part = message.get_body(preferencelist=("html",))
+
+        if plain_part is None and html_part is None:
+            return False
+
+        if plain_part is not None:
+            original_plain = plain_part.get_content()
+
+            plain_part.set_content(
+                f"PHISHNET: {heading}\n"
+                f"{advice}\n"
+                f"Why: {explanation}\n"
+                f"Review: {review_url}\n"
+                "\n"
+                "----- Original message -----\n"
+                f"{original_plain}"
+            )
+
+        if html_part is not None:
+            # reuse the existing HTML banner logic
+            add_warning_banner(html_part, category, explanation, review_url)
+
+        return True
+
+    content_type = message.get_content_type()
+
+    if content_type not in {"text/plain", "text/html"}:
+        return False
+
+    original_text = message.get_content()
 
     if review_url:
         review_link = (

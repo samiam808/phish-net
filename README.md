@@ -1,36 +1,47 @@
 # PhishNet
 
-PhishNet is a prototype email security gateway. It checks email headers
-and links for warning signs, uses Jev for a second assessment, and adds
-a warning to the email before delivering it to a Mailpit test inbox.
+PhishNet is a prototype email security gateway. It scans test emails
+before delivering them to a Mailpit inbox.
 
 ## How it works
 
-1. Postfix receives a test email.
-2. Postfix passes the email to `gateway_scanner.py`.
-3. `email_checker.py` checks sender information and links.
-4. Jev provides phishing and spam estimates.
-5. PhishNet adds a warning banner.
-6. The message is delivered to Mailpit.
+1. The demo page creates a test email and sends it to Postfix.
+2. Postfix passes the email to the PhishNet gateway.
+3. The local scanner checks the sender and links.
+4. Jev provides a second assessment.
+5. PhishNet saves the result and adds a warning banner.
+6. Mailpit receives the message and shows its category tag.
+7. The banner links to a detailed review page.
 
 ## Project files
 
+- `send_demo_email.py`: Demo page and test emails.
 - `gateway_scanner.py`: Gateway processing and warning banners.
-- `email_checker.py`: Sender and link checks.
-- `analyzer.py`: Jev review, classification, tags, and the review page.
-- `send_demo_email.py`: The demo page and test emails.
-- `evaluate_local.py`: Evaluates the local scanner.
-- `evaluate_jev.py`: Evaluates the local scanner with Jev.
-- `evaluate_phishing_pot.py`: Evaluates a phishing-pot sample.
-- `tests/`: Automated checks for project behavior.
+- `email_checker.py`: Local sender and link checks.
+- `analyzer.py`: Jev, final decisions, tags, and the review page.
 
-## Run the tests
+## Start the demo
+
+On the Ubuntu VM, make sure Postfix and Mailpit are running. Then run:
 
 ```bash
-python3 -m unittest discover -s tests -v
+cd ~/phish-net
+python3 analyzer.py
+```
+
+Open the demo page in the VM browser:
+
+```text
+http://127.0.0.1:8080/demo
+```
+
+Mailpit is available at:
+
+```text
+http://127.0.0.1:8025
 ```
 
 ## Scope
 
-This is a prototype tested with Postfix and Mailpit on an Ubuntu VM.
-It is not connected to a personal Gmail inbox.
+This is a prototype using a local test inbox. It does not intercept
+messages sent to a personal Gmail inbox.
