@@ -103,7 +103,17 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
                for value in probabilities.values()):
             raise ValueError("Invalid Jev probability")
     except HTTPError as error:
-        return {"status": f"Jev returned HTTP {error.code}. Review the local findings."}
+        if os.environ.get("PHISHNET_DEBUG_JEV") == "1":
+            detail = error.read(2048).decode("utf-8", errors="replace")
+
+            # avoid displaying the API key if it appears in the response
+            detail = detail.replace(key, "[API KEY REDACTED]")
+
+            print(f"\nJev HTTP {error.code} details: {detail}")
+
+        return {
+            "status": f"Jev returned HTTP {error.code}. Review the local findings."
+        }
     except (OSError, KeyError, TypeError, ValueError):
         return {"status": "Jev could not return a usable assessment. Review the local findings."}
 
