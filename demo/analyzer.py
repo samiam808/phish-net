@@ -72,7 +72,12 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
                 body = payload.decode("utf-8", errors="replace")
             content.append({"content_type": kind, "text": body})
 
-    questions = {"phishing": "Does the email appear to be a phishing attempt?"}
+    questions = {
+        "phishing": "Does the email appear to be a phishing attempt?",
+        "spam": (
+            "Does the email appear to be unsolicited bulk or promotional spam?"
+        ),
+    }
     questions.update({name: question for name, (question, _) in JEV_SIGNALS.items()})
     payload = {
         "model": "jev-latest",
@@ -128,48 +133,66 @@ def _result_path(message_id: str) -> Path:
 
 def final_decision(result: dict) -> dict:
     local_category = result.get("classification", {}).get("category")
-    jev_verdict = result.get("jev", {}).get("verdict")
+    jev = result.get("jev", {})
+    jev_verdict = jev.get("verdict")
+    probabilities = jev.get("probabilities", {})
 
-    # if it fails, review is recommended
+    # a failed local scan should be reviewed
     if result.get("local_error"):
         return {
             "category": "Needs review",
             "reason": "The local scanner could not analyze the email.",
         }
 
-    # both assessments can flag as phishing
+    # either the local rules or Jev can flag possible phishing
     if local_category == "Phishing" or jev_verdict == "Likely phishing":
         return {
             "category": "Phishing",
             "reason": "The local checks or Jev identified possible phishing.",
         }
 
-    # only use the other categories with low Jev phishing score
-    if jev_verdict == "Likely legitimate":
-        if local_category == "Spam":
-            return {
-                "category": "Spam",
-                "reason": (
-                    "The local rules found promotional indicators, while Jev "
-                    "returned a low phishing likelihood."
-                ),
-            }
+    # dont call the message regular if sender headers couldnt be checked
+    if local_category == "Needs review":
+        return {
+            "category": "Needs review",
+            "reason": "The sender headers could not be checked reliably.",
+        }
 
-        if local_category == "Regular Mail":
-            return {
-                "category": "Regular Mail",
-                "reason": (
-                    "The local category rules found no listed phishing or spam "
-                    "indicators, and Jev returned a low phishing likelihood."
-                ),
-            }
+    # if jev is unavailable or uncertain about phishing, request review
+    if jev_verdict != "Likely legitimate":
+        return {
+            "category": "Needs review",
+            "reason": "The phishing assessment was unavailable or uncertain.",
+        }
+
+    spam_probability = probabilities.get("spam")
+
+    if spam_probability is None:
+        return {
+            "category": "Needs review",
+            "reason": "A Jev spam assessment was not available.",
+        }
+
+    # local spam rules or a high jev spam estimate can flag spam
+    if local_category == "Spam" or spam_probability >= 0.8:
+        return {
+            "category": "Spam",
+            "reason": "The local checks or Jev identified possible spam.",
+        }
+
+    # only use Regular Mail when jev reports low phishing and spam estimates
+    if local_category == "Regular Mail" and spam_probability <= 0.2:
+        return {
+            "category": "Regular Mail",
+            "reason": (
+                "The local rules found no listed indicators, and jev returned "
+                "low phishing and spam estimates."
+            ),
+        }
 
     return {
         "category": "Needs review",
-        "reason": (
-            "The available assessments were not conclusive. "
-            "Review the email and its findings."
-        ),
+        "reason": "The spam assessment was not conclusive.",
     }
 
 def _risk_tag(result: dict) -> str:

@@ -22,7 +22,7 @@ class AnalyzerTests(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "test-key"})
     @patch("demo.analyzer.build_opener")
     def test_jev_review_sends_body_and_validates_verdict(self, opener):
-        answers = {name: {"noul": 0.9} for name in ("phishing", *JEV_SIGNALS)}
+        answers = {name: {"noul": 0.9} for name in ("phishing", "spam", *JEV_SIGNALS)}
         opener.return_value.open.return_value = io.BytesIO(json.dumps({"answers": answers}).encode())
         review = jev_review(b"Subject: Sample\r\n\r\nDemo body", {"risk": "LOW"})
         self.assertEqual(review["verdict"], "Likely phishing")
