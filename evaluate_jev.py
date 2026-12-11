@@ -26,6 +26,8 @@ def choose_files(folder, count, randomizer):
 def evaluate(label, files):
     decisions = Counter()
     failures = Counter()
+    review_reasons = Counter()
+    input_stats = Counter()
 
     print(f"\nTesting {label}: {len(files)} messages")
 
@@ -34,6 +36,13 @@ def evaluate(label, files):
             raw_email = path.read_bytes()
             local = analyze_email(raw_email)
             jev = jev_review(raw_email, local)
+            if jev.get("verdict"):
+                input_stats["Jev returned a verdict"] += 1
+
+                if jev.get("input_truncated"):
+                    input_stats["Input shortened"] += 1
+                else:
+                    input_stats["Input not shortened"] += 1
 
             if not jev.get("verdict"):
                 status = jev.get(
@@ -48,6 +57,8 @@ def evaluate(label, files):
             })
 
             decisions[decision["category"]] += 1
+            if decision["category"] == "Needs review":
+                review_reasons[decision["reason"]] += 1
 
         except Exception as error:
             decisions["Could not analyze"] += 1
@@ -66,6 +77,16 @@ def evaluate(label, files):
     ):
         print(f"  {category}: {decisions[category]}")
 
+    print("\n  Jev input:")
+    print(f"    Returned a verdict: {input_stats['Jev returned a verdict']}")
+    print(f"    Input shortened: {input_stats['Input shortened']}")
+    print(f"    Input not shortened: {input_stats['Input not shortened']}")
+
+    if review_reasons:
+        print("\n  Reasons for review:")
+        for reason, count in review_reasons.most_common():
+            print(f"    {reason}: {count}")
+            
     if failures:
         print("  Problems:")
         for name, count in failures.most_common():

@@ -4,7 +4,16 @@ import unittest
 from unittest.mock import patch
 from urllib.error import URLError
 
-from demo.analyzer import JEV_SIGNALS, _education, _risk_tag, custom_message, demo_page, jev_review, render_result
+from demo.analyzer import (
+    JEV_SIGNALS,
+    _education,
+    _risk_tag,
+    custom_message,
+    demo_page,
+    jev_review,
+    prepare_jev_state,
+    render_result,
+)
 
 
 class AnalyzerTests(unittest.TestCase):
@@ -71,6 +80,41 @@ class AnalyzerTests(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
 
+    def test_jev_body_has_its_own_budget(self):
+        state = {
+            "headers": [("Subject", "x" * 1000)],
+            "body_parts": [
+                {"content_type": "text/plain", "text": "Important body"}
+            ],
+            "attachments": [],
+            "local_findings": {},
+        }
+
+        prepared, shortened = prepare_jev_state(state)
+
+        self.assertEqual(
+            prepared["body_parts"][0]["text"],
+            "Important body",
+        )
+        self.assertTrue(shortened)
+
+    def test_jev_state_marks_long_body_as_shortened(self):
+        state = {
+            "headers": [],
+            "body_parts": [
+                {"content_type": "text/plain", "text": "x" * 5000}
+            ],
+            "attachments": [],
+            "local_findings": {},
+        }
+
+        prepared, shortened = prepare_jev_state(state)
+
+        self.assertTrue(shortened)
+        self.assertLess(
+            len(prepared["body_parts"][0]["text"]),
+            5000,
+        )
 
 if __name__ == "__main__":
     unittest.main()
