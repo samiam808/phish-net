@@ -1,3 +1,5 @@
+import json
+import uuid
 import smtplib
 import sys
 import html
@@ -9,9 +11,9 @@ from email import policy
 from email.parser import BytesParser
 
 from email_checker import analyze_email
-from demo.analyzer import final_decision, jev_review
+from demo.analyzer import _education, final_decision, jev_review
 
-def add_warning_banner(message, category, explanation=""):
+def add_warning_banner(message, category, explanation="", review_url=""):
     # handle basic HTML emails
     if message.is_multipart():
         # leave signed, encrypted, and embedded-message structures alone
@@ -65,6 +67,7 @@ def add_warning_banner(message, category, explanation=""):
                 f"PHISHNET: {heading}\n"
                 f"{advice}\n"
                 f"Why: {explanation}\n"
+                f"Review: {review_url}\n"
                 "\n"
                 "----- Original message -----\n"
                 f"{original_plain}"
@@ -72,7 +75,7 @@ def add_warning_banner(message, category, explanation=""):
 
         if html_part is not None:
             # reuse the existing HTML banner logic
-            add_warning_banner(html_part, category, explanation)
+            add_warning_banner(html_part, category, explanation, review_url)
 
         return True
 
@@ -115,6 +118,14 @@ def add_warning_banner(message, category, explanation=""):
         styles["Needs review"],
     )
 
+    if review_url:
+        review_link = (
+            f'<p><a href="{html.escape(review_url, quote=True)}">'
+            "View PhishNet review</a></p>"
+        )
+    else:
+        review_link = ""
+
     # add banner to an existing HTML email
     if content_type == "text/html":
         banner = f"""\
@@ -123,6 +134,7 @@ def add_warning_banner(message, category, explanation=""):
     <strong style="color: {color};">PhishNet: {html.escape(heading)}</strong>
     <p>{html.escape(advice)}</p>
     <p><strong>Why:</strong> {html.escape(explanation)}</p>
+    {review_link}
   </div>
 </div>
 """
@@ -168,6 +180,7 @@ def add_warning_banner(message, category, explanation=""):
       <strong style="color: {color};">PhishNet: {html.escape(heading)}</strong>
       <p>{html.escape(advice)}</p>
       <p><strong>Why:</strong> {html.escape(explanation)}</p>
+      {review_link}
     </div>
 
     <strong>Original message:</strong>
@@ -248,14 +261,62 @@ def main():
         category = combined["category"]
         risk = result["risk"]
 
-        # Add the category to the email as a header.
+                # give this scan a unique ID
+        review_id = uuid.uuid4().hex
+
+        review_url = (
+            f"http://127.0.0.1:8080/results/{review_id}"
+        )
+
+        # save the same information used for the banner
+        report = {
+            **result,
+            "jev": jev,
+            "final_decision": combined,
+            "message_id": review_id,
+            "education": _education(result),
+        }
+
+        original_message = BytesParser(
+            policy=policy.default
+        ).parsebytes(raw_email)
+
+        report["subject"] = str(
+            original_message.get("Subject", "")
+        )
+
+        # keep the saved reports in the student account
+        report_dir = Path(
+            os.environ.get(
+                "PHISHNET_REPORT_DIR",
+                "/home/student/.local/share/phishnet",
+            )
+        )
+
+        report_dir.mkdir(
+            mode=0o700,
+            parents=True,
+            exist_ok=True,
+        )
+
+        report_path = report_dir / f"{review_id}.json"
+
+        with report_path.open("x", encoding="utf-8") as report_file:
+            os.chmod(report_path, 0o600)
+            json.dump(report, report_file)
+
+        # add the category to the email as a header
         message = BytesParser(policy=policy.SMTP).parsebytes(raw_email)
 
-        # Remove any existing copies of our header.
+        # remove any existing copies of our header
         while "X-PhishNet-Category" in message:
             del message["X-PhishNet-Category"]
 
         message["X-PhishNet-Category"] = category
+        while "X-PhishNet-Review-ID" in message:
+            del message["X-PhishNet-Review-ID"]
+
+        message["X-PhishNet-Review-ID"] = review_id
 
         # collect the reasons found by the local sender and link checks
         reasons = [
@@ -299,7 +360,12 @@ def main():
                 " Some message data was shortened before Jev reviewed it."
             )
 
-        banner_added = add_warning_banner(message, category, explanation)
+        banner_added = add_warning_banner(
+            message,
+            category,
+            explanation,
+            review_url,
+        )
 
         if banner_added:
             print("PhishNet warning added.")

@@ -1,8 +1,0 @@
-FROM python:3.14-slim
-
-WORKDIR /app
-COPY email_checker.py /app/email_checker.py
-COPY demo/__init__.py demo/analyzer.py demo/send_demo_email.py /app/demo/
-
-EXPOSE 8080
-CMD ["python", "-m", "demo.analyzer"]

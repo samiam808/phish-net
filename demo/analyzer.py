@@ -19,11 +19,19 @@ from demo.send_demo_email import DEMO_RECIPIENT, message as demo_message
 
 
 MAILPIT_URL = os.environ.get("MAILPIT_URL", "http://localhost:8025").rstrip("/")
-MAILPIT_PUBLIC_URL = os.environ.get("MAILPIT_PUBLIC_URL", "http://localhost:8026").rstrip("/")
+MAILPIT_PUBLIC_URL = os.environ.get(
+    "MAILPIT_PUBLIC_URL",
+    "http://127.0.0.1:8025",
+).rstrip("/")
 MAILPIT_SMTP_HOST = os.environ.get("MAILPIT_SMTP_HOST", "localhost")
 MAILPIT_SMTP_PORT = int(os.environ.get("MAILPIT_SMTP_PORT", "1026"))
 DEMO_HOSTS = {"localhost:8080", "127.0.0.1:8080"}
-DATA_DIR = Path(os.environ.get("ANALYSIS_DATA_DIR", "/data"))
+DATA_DIR = Path(
+    os.environ.get(
+        "PHISHNET_REPORT_DIR",
+        "/home/student/.local/share/phishnet",
+    )
+)
 RESULT_TAGS = {
     "High risk", "Needs review", "Low risk", "View analysis",
     "Likely phishing", "Low phishing likelihood", "Likely legitimate",
@@ -134,30 +142,37 @@ def prepare_jev_state(state):
 
     return prepared_state, input_truncated
 
+def _phishing_verdict(probability: float, local_risk: str) -> str:
+    if probability >= 0.8:
+        return "Likely phishing"
+
+    if probability <= 0.2 and local_risk != "HIGH":
+        return "Low phishing likelihood"
+
+    return "Needs review"
+
 def _jev_review_chunk(raw_email: bytes, result: dict, chunk: dict) -> dict:
     key = os.environ.get("TYPESAFE_API_KEY", "").strip()
     if not key:
         return {"status": "Jev is disabled. This report shows local checks only."}
 
     message = BytesParser(policy=policy.default).parsebytes(raw_email)
-    content, attachments = [], []
+    attachments = []
     parts = [message]
+
     while parts:
         part = parts.pop()
-        kind = part.get_content_type()
         filename = part.get_filename()
+
         if filename or part.get_content_disposition() == "attachment":
-            attachments.append({"filename": filename, "content_type": kind,
-                                "size": len(part.get_payload(decode=True) or b"")})
+            attachments.append({
+                "filename": filename,
+                "content_type": part.get_content_type(),
+                "size": len(part.get_payload(decode=True) or b""),
+            })
+
         elif part.is_multipart():
             parts.extend(reversed(list(part.iter_parts())))
-        elif kind in {"text/plain", "text/html"}:
-            payload = part.get_payload(decode=True) or b""
-            try:
-                body = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
-            except LookupError:
-                body = payload.decode("utf-8", errors="replace")
-            content.append({"content_type": kind, "text": body})
 
     questions = {
         "phishing": (
@@ -238,13 +253,10 @@ def _jev_review_chunk(raw_email: bytes, result: dict, chunk: dict) -> dict:
     except (OSError, KeyError, TypeError, ValueError):
         return {"status": "Jev could not return a usable assessment. Review the local findings."}
 
-    probability = probabilities["phishing"]
-    if probability >= 0.8:
-        verdict = "Likely phishing"
-    elif probability <= 0.2 and result["risk"] != "HIGH":
-        verdict = "Low phishing likelihood"
-    else:
-        verdict = "Needs review"
+    verdict = _phishing_verdict(
+        probabilities["phishing"],
+        result["risk"],
+    )
     return {
         "verdict": verdict,
         "probabilities": probabilities,
@@ -319,14 +331,10 @@ def jev_review(raw_email: bytes, result: dict) -> dict:
         for name in reviews[0]["probabilities"]
     }
 
-    phishing = probabilities["phishing"]
-
-    if phishing >= 0.8:
-        verdict = "Likely phishing"
-    elif phishing <= 0.2 and result["risk"] != "HIGH":
-        verdict = "Low phishing likelihood"
-    else:
-        verdict = "Needs review"
+    verdict = _phishing_verdict(
+        probabilities["phishing"],
+        result["risk"],
+    )
 
     return {
         "verdict": verdict,
@@ -465,41 +473,75 @@ def _education(result: dict) -> list[str]:
 
 
 def process_message(summary: dict) -> None:
+    # mailpit gives us the ID of the delivered message
     message_id = summary.get("ID", "")
+
     if not message_id:
         return
-    result = None
+
+    # retry in case mailpit hasnt finished saving the email
     for attempt in range(5):
         try:
-            destination = _result_path(message_id)
-            if result is None:
-                raw_email = _mailpit_request(f"/api/v1/message/{message_id}/raw")
-                try:
-                    local = analyze_email(raw_email)
-                except ValueError:
-                    local = {"risk": "MEDIUM", "risk_points": None, "link_checks": [],
-                             "sender_check": {"sender": {"email_address": "Unavailable"}, "findings": []},
-                             "local_error": "Local sender or link checks could not parse this message."}
-                result = {"jev": jev_review(raw_email, local), **local}
-                result["final_decision"] = final_decision(result)
-                result["message_id"] = message_id
-                result["subject"] = summary.get("Subject", "")
-                result["education"] = _education(local)
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
-            temporary = destination.with_suffix(".tmp")
-            temporary.write_text(json.dumps(result, indent=2), encoding="utf-8")
-            temporary.replace(destination)
-            existing_tags = [tag for tag in summary.get("Tags", []) if tag not in RESULT_TAGS]
-            tags = existing_tags + [_risk_tag(result), "View analysis"]
+            raw_email = _mailpit_request(
+                f"/api/v1/message/{message_id}/raw"
+            )
 
-            category = result.get("final_decision", {}).get("category")
-            if category and category not in tags:
-                tags.append(category)
-            _mailpit_request("/api/v1/tags", {"IDs": [message_id], "Tags": tags}, "PUT")
+            message = BytesParser(
+                policy=policy.default
+            ).parsebytes(raw_email)
+
+            # the gateway put the review ID in this header
+            review_id = str(
+                message.get("X-PhishNet-Review-ID", "")
+            )
+
+            # only accept ID from the gateway
+            if len(review_id) != 32:
+                return
+
+            if any(
+                character not in "0123456789abcdef"
+                for character in review_id
+            ):
+                return
+
+            # read the saved scan instead of scanning again
+            report_path = _result_path(review_id)
+
+            result = json.loads(
+                report_path.read_text(encoding="utf-8")
+            )
+
+            category = result["final_decision"]["category"]
+
+            # keep any existing tags that arent old PhishNet tags
+            tags = [
+                tag
+                for tag in summary.get("Tags", [])
+                if tag not in RESULT_TAGS
+            ]
+
+            tags.append(category)
+
+            _mailpit_request(
+                "/api/v1/tags",
+                {"IDs": [message_id], "Tags": tags},
+                "PUT",
+            )
+
             return
-        except (HTTPError, URLError, OSError, ValueError, json.JSONDecodeError):
+
+        except (
+            HTTPError,
+            URLError,
+            OSError,
+            ValueError,
+            KeyError,
+            json.JSONDecodeError,
+        ):
             if attempt == 4:
                 return
+
             time.sleep(0.25 * (attempt + 1))
 
 
@@ -861,4 +903,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+    ThreadingHTTPServer(
+        ("127.0.0.1", 8080),
+        Handler,
+    ).serve_forever()
